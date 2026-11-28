@@ -2,7 +2,10 @@
 
 services:
   web:
-    build: .
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
     command: gunicorn core.wsgi -b 0.0.0.0:80 --timeout 120 --workers 3
     environment:
       - DJANGO_DEBUG=${DJANGO_DEBUG}
@@ -37,6 +40,7 @@ services:
       - celery
 
   redis:
+    restart: unless-stopped
     image: redis:6
     ports:
       - "6379:6379"
@@ -47,7 +51,10 @@ services:
       retries: 5
 
   celery:
-    build: .
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
     command: celery -A core worker --loglevel=info
     environment:
       - POSTGRES_DB=${POSTGRES_DB}

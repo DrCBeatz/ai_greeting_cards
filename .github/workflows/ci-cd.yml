@@ -92,13 +92,73 @@ jobs:
         uses: actions/checkout@v3
 
       - name: Deploy to EC2 via SSM
+        timeout-minutes: 35
         run: |
-          aws ssm send-command \
+          set -euo pipefail
+
+          cat > deploy.sh <<'SH'
+          set -eu
+          if [ -d /opt/ai_greeting_cards/.git ]; then
+            cd /opt/ai_greeting_cards
+          elif [ -d /ai_greeting_cards/.git ]; then
+            cd /ai_greeting_cards
+          else
+            echo "Application checkout not found; check EC2 bootstrap logs." >&2
+            exit 1
+          fi
+          sudo -u ec2-user git pull --ff-only origin main
+
+          if docker compose version >/dev/null 2>&1; then
+            compose() { docker compose "$@"; }
+          else
+            compose() { /usr/local/bin/docker-compose "$@"; }
+          fi
+          compose version
+          compose -f docker-compose.prod.yml build --pull
+          compose -f docker-compose.prod.yml run --rm --no-deps -T web python manage.py migrate --noinput
+          compose -f docker-compose.prod.yml up -d
+          compose -f docker-compose.prod.yml ps
+          SH
+
+          jq -n --rawfile script deploy.sh \
+            '{commands: [$script], executionTimeout: ["1800"]}' > ssm-parameters.json
+          COMMAND_ID=$(aws ssm send-command \
             --document-name "AWS-RunShellScript" \
             --targets '[{"Key":"tag:Name","Values":["web-app-ec2"]}]' \
-            --comment "Pull new code and restart Docker containers" \
-            --parameters 'commands=["cd ../../ai_greeting_cards && sudo -u ec2-user git -C /ai_greeting_cards pull && docker-compose -f docker-compose.prod.yml up -d --build"]' \
-            --region ${{ secrets.AWS_REGION }}
+            --comment "Pull new code, migrate, and restart Docker containers" \
+            --parameters file://ssm-parameters.json \
+            --region "$AWS_REGION" \
+            --query 'Command.CommandId' --output text)
+
+          # Sending a command is asynchronous; only pass after every target succeeds.
+          for attempt in $(seq 1 180); do
+            read -r status targets completed errors timed_out <<< "$(aws ssm list-commands \
+              --command-id "$COMMAND_ID" --region "$AWS_REGION" \
+              --query 'Commands[0].[Status,TargetCount,CompletedCount,ErrorCount,DeliveryTimedOutCount]' \
+              --output text)"
+            echo "SSM $COMMAND_ID: $status ($completed/$targets completed)"
+            case "$status" in
+              Pending|InProgress|Cancelling|None)
+                sleep 10
+                ;;
+              Success)
+                if [ "$targets" -gt 0 ] && [ "$completed" -eq "$targets" ] \
+                  && [ "$errors" -eq 0 ] && [ "$timed_out" -eq 0 ]; then
+                  exit 0
+                fi
+                echo "SSM did not successfully deploy to every target." >&2
+                exit 1
+                ;;
+              *)
+                aws ssm list-command-invocations --command-id "$COMMAND_ID" \
+                  --region "$AWS_REGION" \
+                  --query 'CommandInvocations[].{InstanceId:InstanceId,Status:Status,Details:StatusDetails}'
+                exit 1
+                ;;
+            esac
+          done
+          echo "Timed out waiting for SSM deployment $COMMAND_ID." >&2
+          exit 1
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
