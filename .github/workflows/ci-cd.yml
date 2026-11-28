@@ -80,7 +80,7 @@ jobs:
         run: |
           python manage.py migrate
 
-      - name: Run tests
+      - name: Run application and deployment tests
         run: |
           pytest
 
@@ -145,9 +145,18 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import shlex
 
           script = Path("scripts/deploy_ec2.sh").read_text()
-          command = "bash -s -- " + os.environ["GITHUB_SHA"] + " <<'EC2_DEPLOY_SCRIPT'\n" + script + "\nEC2_DEPLOY_SCRIPT\n"
+          # Keep shell source separate from stdin consumed by Docker or other commands.
+          command = (
+              "set -eu\n"
+              "deploy_script=$(mktemp)\n"
+              "trap 'rm -f \"$deploy_script\"' EXIT\n"
+              "cat > \"$deploy_script\" <<'EC2_DEPLOY_SCRIPT'\n"
+              + script + "\nEC2_DEPLOY_SCRIPT\n"
+              + "bash \"$deploy_script\" " + shlex.quote(os.environ["GITHUB_SHA"]) + " </dev/null\n"
+          )
           Path("ssm-parameters.json").write_text(json.dumps({"commands": [command], "executionTimeout": ["1800"]}))
           PYTHON
           COMMAND_ID=$(aws ssm send-command \

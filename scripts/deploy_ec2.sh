@@ -133,7 +133,8 @@ if ! docker compose --progress plain -f docker-compose.prod.yml build --pull >"$
   exit 1
 fi
 rm -f "$build_log"
-docker compose -f docker-compose.prod.yml run --rm --no-deps -T web python manage.py migrate --noinput
+# Compose attaches stdin even with -T; migrations must never consume shell input.
+docker compose -f docker-compose.prod.yml run --rm --no-deps -T web python manage.py migrate --noinput </dev/null
 docker compose -f docker-compose.prod.yml up -d
 echo "Waiting for the application's health endpoint."
 for attempt in $(seq 1 30); do
