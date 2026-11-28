@@ -87,6 +87,9 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     needs: test
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
     steps:
       - name: Checkout code
         uses: actions/checkout@v3
@@ -96,32 +99,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          cat > deploy.sh <<'SH'
-          set -eu
-          if [ -d /opt/ai_greeting_cards/.git ]; then
-            cd /opt/ai_greeting_cards
-          elif [ -d /ai_greeting_cards/.git ]; then
-            cd /ai_greeting_cards
-          else
-            echo "Application checkout not found; check EC2 bootstrap logs." >&2
-            exit 1
-          fi
-          sudo -u ec2-user git pull --ff-only origin main
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
 
-          if docker compose version >/dev/null 2>&1; then
-            compose() { docker compose "$@"; }
-          else
-            compose() { /usr/local/bin/docker-compose "$@"; }
-          fi
-          compose version
-          compose -f docker-compose.prod.yml build --pull
-          compose -f docker-compose.prod.yml run --rm --no-deps -T web python manage.py migrate --noinput
-          compose -f docker-compose.prod.yml up -d
-          compose -f docker-compose.prod.yml ps
-          SH
-
-          jq -n --rawfile script deploy.sh \
-            '{commands: [$script], executionTimeout: ["1800"]}' > ssm-parameters.json
+          script = Path("scripts/deploy_ec2.sh").read_text()
+          command = "bash -s -- " + os.environ["GITHUB_SHA"] + " <<'EC2_DEPLOY_SCRIPT'\n" + script + "\nEC2_DEPLOY_SCRIPT\n"
+          Path("ssm-parameters.json").write_text(json.dumps({"commands": [command], "executionTimeout": ["1800"]}))
+          PYTHON
           COMMAND_ID=$(aws ssm send-command \
             --document-name "AWS-RunShellScript" \
             --targets '[{"Key":"tag:Name","Values":["web-app-ec2"]}]' \
@@ -163,3 +149,19 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_REGION: ${{ secrets.AWS_REGION }}
+
+      - name: Verify public health endpoint
+        timeout-minutes: 5
+        run: |
+          for attempt in $(seq 1 18); do
+            status=$(curl --silent --show-error --connect-timeout 5 --max-time 10 \
+              --output /dev/null --write-out '%{http_code}' https://ai-greeting-cards.com/health/ || true)
+            if [ "$status" = "200" ]; then
+              echo "Public health endpoint returned HTTP 200."
+              exit 0
+            fi
+            echo "Waiting for load balancer health (HTTP $status)."
+            sleep 5
+          done
+          echo "Public health endpoint did not become healthy." >&2
+          exit 1
