@@ -151,8 +151,8 @@ jobs:
                 ;;
               *)
                 aws ssm list-command-invocations --command-id "$COMMAND_ID" \
-                  --region "$AWS_REGION" \
-                  --query 'CommandInvocations[].{InstanceId:InstanceId,Status:Status,Details:StatusDetails}'
+                  --region "$AWS_REGION" --details \
+                  --query 'CommandInvocations[].{InstanceId:InstanceId,Status:Status,Plugins:CommandPlugins[].{Name:Name,ResponseCode:ResponseCode,Output:Output}}'
                 exit 1
                 ;;
             esac
