@@ -9,7 +9,8 @@ if [ "$EUID" -ne 0 ] || [[ ! "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 REPOSITORY=https://github.com/DrCBeatz/ai_greeting_cards.git
-PLUGIN_DIR=/usr/libexec/docker/cli-plugins
+# Local plugins take precedence over older plugins bundled with the OS package.
+PLUGIN_DIR=/usr/local/lib/docker/cli-plugins
 
 echo "Preparing Docker and Git."
 if ! command -v docker >/dev/null || ! command -v git >/dev/null; then
@@ -33,7 +34,11 @@ install_plugin() {
   chmod 0755 "$temporary"
   mv -f "$temporary" "$PLUGIN_DIR/$name"
 }
-if ! docker buildx version >/dev/null 2>&1; then
+if ! docker buildx version 2>/dev/null | python3 -c '
+import re, sys
+version = re.search(r"\bv?(\d+)\.(\d+)\.(\d+)\b", sys.stdin.read())
+sys.exit(0 if version and tuple(map(int, version.groups())) >= (0, 17, 0) else 1)
+'; then
   install_plugin docker-buildx "https://github.com/docker/buildx/releases/download/v0.17.1/buildx-v0.17.1.linux-$BUILDX_ARCH"
 fi
 if ! docker compose version >/dev/null 2>&1; then
