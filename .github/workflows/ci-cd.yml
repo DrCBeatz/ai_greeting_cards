@@ -84,6 +84,48 @@ jobs:
         run: |
           pytest
 
+      - name: Build production images with dummy configuration
+        timeout-minutes: 15
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          import subprocess
+
+          # collectstatic imports settings during the build; use no live credentials.
+          values = dict.fromkeys((
+              "OPENAI_API_KEY DJANGO_SECRET_KEY POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB "
+              "EMAIL_HOST_USER EMAIL_HOST_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY "
+              "AWS_STORAGE_BUCKET_NAME STRIPE_PUBLISHABLE_KEY STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET"
+          ).split(), "ci-build-placeholder")
+          values.update(dict.fromkeys((
+              "DJANGO_DEBUG DJANGO_SECURE_SSL_REDIRECT DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS "
+              "DJANGO_SECURE_HSTS_PRELOAD DJANGO_SESSION_COOKIE_SECURE DJANGO_CSRF_COOKIE_SECURE "
+              "S3_BUCKET_ENABLED LOGGING_ENABLED DJANGO_AXES_ENABLED"
+          ).split(), "False"))
+          values.update({
+              "POSTGRES_HOST": "localhost", "DJANGO_ALLOWED_HOSTS": "localhost",
+              "EMAIL_HOST": "localhost", "EMAIL_PORT": "587", "DEFAULT_FROM_EMAIL": "build@example.invalid",
+              "DJANGO_SECURE_HSTS_SECONDS": "0", "SECURE_PROXY_SSL_HEADER": "HTTP_X_FORWARDED_PROTO,https",
+              "AWS_S3_REGION_NAME": "us-east-2", "BACKEND_DOMAIN": "http://localhost",
+              "PAYMENT_SUCCESS_URL": "http://localhost/success", "PAYMENT_CANCEL_URL": "http://localhost/cancel",
+          })
+          env_file = Path(".env")
+          if env_file.exists():
+              raise RuntimeError("Refusing to replace an existing .env during the CI image build.")
+          # Shell variables override --env-file, so exclude the test job's secrets.
+          build_env = {key: os.environ[key] for key in (
+              "PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"
+          ) if key in os.environ}
+          try:
+              env_file.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
+              subprocess.run([
+                  "docker", "compose", "--env-file", ".env", "-f", "docker-compose.prod.yml", "build", "--pull"
+              ], env=build_env, check=True)
+          finally:
+              env_file.unlink(missing_ok=True)
+          PYTHON
+
   deploy:
     runs-on: ubuntu-latest
     needs: test

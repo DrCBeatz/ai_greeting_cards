@@ -126,7 +126,13 @@ except ValueError as error:
 PY
 
 echo "Building the tested revision and applying migrations."
-docker compose -f docker-compose.prod.yml build --pull --quiet
+build_log=$(mktemp /var/log/ai-greeting-cards-build.XXXXXX)
+if ! docker compose --progress plain -f docker-compose.prod.yml build --pull >"$build_log" 2>&1; then
+  tail -n 80 "$build_log" >&2
+  echo "Full build log: $build_log" >&2
+  exit 1
+fi
+rm -f "$build_log"
 docker compose -f docker-compose.prod.yml run --rm --no-deps -T web python manage.py migrate --noinput
 docker compose -f docker-compose.prod.yml up -d
 echo "Waiting for the application's health endpoint."
